@@ -1,0 +1,27 @@
+name: Derleme
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://arduino.esp8266.com/stable/package_esp8266com_index.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Kart paketi ve kütüphane
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install esp8266:esp8266@3.1.2
+          arduino-cli lib install U8g2
+      - name: Derle
+        run: |
+          cp fm-radyo/secrets.example.h fm-radyo/secrets.h
+          arduino-cli compile -b esp8266:esp8266:nodemcuv2 fm-radyo
