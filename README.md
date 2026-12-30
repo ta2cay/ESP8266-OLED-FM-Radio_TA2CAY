@@ -40,6 +40,7 @@ Potu çevirerek istasyon arayan, favorileri hatırlayan, saati ve hava durumunu 
 | 1.3" OLED, 128x64, I2C | SH1106 sürücülü, adresi 0x3C |
 | Potansiyometre | İstasyon ayarı |
 | 2 basmalı düğme | Direnç gerekmez, kartın içindeki pull-up kullanılır |
+| Teleskopik anten | TEA5767 modülünün anten girişine bağlanır |
 | USB beslemeli hoparlör | 5 V ile çalışır; sesi TEA5767 modülünün ses çıkışından alır |
 | Jumper kablolar | |
 
@@ -54,6 +55,8 @@ Potu çevirerek istasyon arayan, favorileri hatırlayan, saati ve hava durumunu 
 | Düğme 1 (FAVORİ) | iki uç | D7 / G |
 | Düğme 2 (EKLE) | iki uç | D3 / G |
 | Pot | kenar / orta / öbür kenar | 3V / A0 / G |
+
+**Anten:** Teleskopik anten TEA5767 modülünün anten girişine bağlanır.
 
 **Ses:** Hoparlörün ses girişi TEA5767 modülünün ses çıkışına bağlanır, NodeMCU'dan ses geçmez. Hoparlör 5 V USB ile beslenir. Radyoda ses ayarı yoktur.
 

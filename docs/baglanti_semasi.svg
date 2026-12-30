@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 560" font-family="Segoe UI, Arial, sans-serif" font-size="15">
-  <rect width="900" height="560" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 640" font-family="Segoe UI, Arial, sans-serif" font-size="15">
+  <rect width="900" height="640" fill="#ffffff"/>
   <text x="450" y="32" text-anchor="middle" font-size="21" font-weight="bold" fill="#222">TA2CAY FM Radyo: bağlantı şeması</text>
 
   <!-- kablolar -->
@@ -12,6 +12,13 @@
     <path d="M540 270H680" stroke="#2e7d32"/><path d="M540 300H680" stroke="#222"/>
     <path d="M540 400H680" stroke="#ef6c00"/><path d="M540 430H680" stroke="#222"/>
   </g>
+
+  <!-- anten ve ses -->
+  <g fill="none" stroke-width="3"><path d="M80 420V485" stroke="#6d4c41"/><path d="M195 420V485" stroke="#00838f"/></g>
+  <g fill="#222" font-size="14"><text x="88" y="457">anten</text><text x="203" y="457">ses çıkışı</text></g>
+  <g fill="#eceff1" stroke="#546e7a" stroke-width="2"><rect x="30" y="485" width="130" height="60" rx="8"/><rect x="175" y="485" width="185" height="60" rx="8"/></g>
+  <g fill="#222" text-anchor="middle"><text x="95" y="510" font-weight="bold">Anten</text><text x="95" y="531">teleskopik</text>
+  <text x="267" y="510" font-weight="bold">Hoparlör</text><text x="267" y="531">5 V USB beslemeli</text></g>
 
   <!-- kart -->
   <rect x="360" y="70" width="180" height="390" rx="10" fill="#263238"/>
@@ -42,7 +49,7 @@
     <text x="690" y="275">bir uç</text><text x="690" y="305">öbür uç</text><text x="690" y="405">bir uç</text><text x="690" y="435">öbür uç</text>
   </g>
   <g fill="#444" font-size="14">
-    <text x="30" y="500">OLED ve FM modülü aynı iki hattı (D5, D6) paylaşır. Aynı adlı 3V ve G uçları kartta birbirine bağlıdır.</text>
-    <text x="30" y="524">Kart açılırken Düğme 2 (D3) basılı tutulmaz: D3 kartın FLASH ucudur, basılıysa program başlamaz.</text>
+    <text x="30" y="590">OLED ve FM modülü aynı iki hattı (D5, D6) paylaşır. Aynı adlı 3V ve G uçları kartta birbirine bağlıdır.</text>
+    <text x="30" y="614">Kart açılırken Düğme 2 (D3) basılı tutulmaz: D3 kartın FLASH ucudur, basılıysa program başlamaz.</text>
   </g>
 </svg>
