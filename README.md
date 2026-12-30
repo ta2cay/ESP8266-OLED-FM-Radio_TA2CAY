@@ -42,6 +42,7 @@ Potu çevirerek istasyon arayan, favorileri hatırlayan, saati ve hava durumunu 
 | 2 basmalı düğme | Direnç gerekmez, kartın içindeki pull-up kullanılır |
 | Teleskopik anten | TEA5767 modülünün anten girişine bağlanır |
 | USB beslemeli hoparlör | 5 V ile çalışır; sesi TEA5767 modülünün ses çıkışından alır |
+| USB çoklayıcı | NodeMCU ve hoparlörü aynı 5 V kaynaktan besler |
 | Jumper kablolar | |
 
 ## Bağlantılar
@@ -58,7 +59,9 @@ Potu çevirerek istasyon arayan, favorileri hatırlayan, saati ve hava durumunu 
 
 **Anten:** Teleskopik anten TEA5767 modülünün anten girişine bağlanır.
 
-**Ses:** Hoparlörün ses girişi TEA5767 modülünün ses çıkışına bağlanır, NodeMCU'dan ses geçmez. Hoparlör 5 V USB ile beslenir. Radyoda ses ayarı yoktur.
+**Ses:** Hoparlörün ses girişi TEA5767 modülünün ses çıkışına bağlanır, NodeMCU'dan ses geçmez. Radyoda ses ayarı yoktur.
+
+**Besleme:** NodeMCU ve hoparlör, USB çoklayıcı üzerinden aynı 5 V kaynağa bağlanır. OLED ve TEA5767 ise NodeMCU'nun 3V ucundan beslenir.
 
 Program I2C hattını D5/D6 ve D1/D2 uçlarında, iki yönde de kendisi arar. Karttaki mavi ışık yanıyorsa FM modülü bulunmuştur.
 

@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 640" font-family="Segoe UI, Arial, sans-serif" font-size="15">
-  <rect width="900" height="640" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 664" font-family="Segoe UI, Arial, sans-serif" font-size="15">
+  <rect width="900" height="664" fill="#ffffff"/>
   <text x="450" y="32" text-anchor="middle" font-size="21" font-weight="bold" fill="#222">TA2CAY FM Radyo: bağlantı şeması</text>
 
   <!-- kablolar -->
@@ -51,5 +51,6 @@
   <g fill="#444" font-size="14">
     <text x="30" y="590">OLED ve FM modülü aynı iki hattı (D5, D6) paylaşır. Aynı adlı 3V ve G uçları kartta birbirine bağlıdır.</text>
     <text x="30" y="614">Kart açılırken Düğme 2 (D3) basılı tutulmaz: D3 kartın FLASH ucudur, basılıysa program başlamaz.</text>
+    <text x="30" y="638">Besleme: NodeMCU ve hoparlör, USB çoklayıcı üzerinden aynı 5 V kaynağı kullanır.</text>
   </g>
 </svg>
