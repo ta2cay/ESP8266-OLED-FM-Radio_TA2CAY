@@ -1,9 +1,13 @@
 // FM radyo: NodeMCU ESP8266 + TEA5767 + 1.3" OLED (SH1106) + potansiyometre
 // I2C: SDA D5, SCL D6 (bu kartta D1/D2 çalışmıyor; program uçları kendisi bulur). Pot orta ucu A0.
-// Pot yavaş çevrilince 0,1'er, hızlı çevrilince hızlı gider; sonuna dayanınca kaymayı sürdürür.
+// Potun konumu doğrudan frekanstır: en sol 87.5, en sağ 108. Düğmeyle istasyon değişince pot çevrilene kadar beklenir.
 // Düğme 1 (D7-G): sonraki favori
 // Düğme 2 (D3-G, karttaki FLASH ile aynı): istasyonu favoriye ekle/çıkar. Açılışta basılı tutma, kart açılmaz.
+// Kablosuz yükleme: FAVORİ (D7) basılıyken karta güç ver, ekranda IP çıkınca bırak.
+// İki düğme birlikte: çalar saat. Pot saati ayarlar, D7 açar/kapar, D3 kaydeder.
+// Alarm kurulunca ses kapanır; alarm saatinde ya da bir düğmeye basınca açılır.
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <EEPROM.h>
 #include <ESP8266HTTPClient.h>
 #include <ESP8266WiFi.h>
@@ -15,9 +19,8 @@
 constexpr uint8_t TEA = 0x60, OLED = 0x3C, SONRAKI = D7, EKLE = D3;
 constexpr int EN_AZ = 875, EN_COK = 1080;  // 0,1 MHz birimiyle
 
-// Pot davranışı: 0,1 MHz için gereken pot hareketi (0-1023 üzerinden)
-constexpr float INCE = 20, KABA = 5;
-constexpr float YAVAS = 120, HIZLI = 500;  // pot hızı, birim/sn
+// Potun kullanılan aralığı (0-1023). Uçlarda pay var: sona gelmeden 87.5 ve 108'e ulaşılır
+constexpr float POT_ALT = 20, POT_UST = 1000;
 constexpr uint32_t KILIT_SURE = 800;       // bu kadar ms değişmezse kilit simgesi çıkar
 
 U8G2_SH1106_128X64_NONAME_F_HW_I2C ekran(U8G2_R0, U8X8_PIN_NONE);
@@ -27,20 +30,28 @@ uint8_t sinyal = 0;  // 0-15
 
 struct Istasyon { uint16_t f; const char* ad; };
 const Istasyon ADLAR[] = {
-  {918, "TRT HABER"}, {930, "DEVREK FM"}, {934, "TRT TÜRKÜ"},
-  {992, "TRT 3"}, {1005, "ENERJİ FM"}, {1024, "TRT TÜRKÜ"},
+  {915, "METEOR FM"}, {918, "TRT HABER"}, {930, "DEVREK FM"},
+  {934, "TRT TÜRKÜ"}, {964, "TRT NAĞME"}, {992, "TRT 3"},
+  {1005, "ENERJİ FM"}, {1011, "TGRT FM"}, {1024, "TRT TÜRKÜ"},
+  {1049, "TRT FM"},
 };
 
 constexpr int FAV_COK = 20;
 struct Kayit {
   uint16_t imza, frekans, adet;
   uint16_t fav[FAV_COK];  // küçükten büyüğe
+  uint16_t alarmImza, alarmDk, alarmF, alarmAcik;  // alarmDk: gece yarısından beri dakika
 } kayit;
-constexpr uint16_t IMZA = 0xF303;
+constexpr uint16_t IMZA = 0xF303, ALARM_IMZA = 0xA1A2;
+bool sesKapali = false, alarmEkrani = false, calan = false;
+int ayarDk = 0;
+bool ayarAcik = true;
 
 float ortSinyal = 0, enYuksek = 0;  // enYuksek: bu frekansa gelindiğinden beri
 constexpr uint32_t UYKU_SURE = 60000;  // dokunulmazsa ekran koruyucu
 bool uyuyor = false;
+// I2C trafiği FM sesine kesik kesik parazit yapabilir: dokunulmayınca hat susar, ekran dakikada bir yenilenir
+constexpr uint32_t SESSIZ_SURE = 4000;
 char bildirim[24] = "";
 uint32_t bildirimZamani = 0;
 
@@ -66,10 +77,10 @@ bool hatBul() {
   return false;
 }
 
-bool ayarla(int f) {
+bool ayarla(int f, bool sustur = false) {
   uint32_t pll = 4 * (f * 100000UL + 225000UL) / 32768;
   const uint8_t b[5] = {
-    (uint8_t)((pll >> 8) & 0x3F), (uint8_t)pll,
+    (uint8_t)(((pll >> 8) & 0x3F) | (sustur || sesKapali ? 0x80 : 0)), (uint8_t)pll,
     0xB0,   // üst yan enjeksiyon
     0x12,   // 32768 Hz kristal, zayıf yayında stereo gürültüsünü azalt
     0x00};  // Avrupa: 50 us
@@ -87,9 +98,11 @@ void durumOku() {
 }
 
 // Saat ve sıcaklık: Wi-Fi 30 dakikada bir kısa süre açılır, iş bitince kapanır (parazit yapmasın)
-const char HAVA[] = "http://api.open-meteo.com/v1/forecast?latitude=41.43&longitude=32.08&current=temperature_2m";  // Çaycuma
+const char HAVA[] = "http://api.open-meteo.com/v1/forecast?latitude=41.43&longitude=32.08&current=temperature_2m,relative_humidity_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=2";  // Çaycuma
 constexpr uint32_t AG_ARALIK = 30 * 60000UL, AG_TEKRAR = 3 * 60000UL;
-int sicaklik = -100;  // -100: bilinmiyor
+int sicaklik = -100, nem = -1;  // -100 / -1: bilinmiyor
+int havaKod = -1, yarinKod = -1, yarinCok = 0, yarinAz = 0;
+bool gunduz = true;
 uint32_t sicaklikZamani = 0;
 bool agAcik = false;
 
@@ -103,12 +116,27 @@ bool havaAl() {
   int kod = http.GET();
   String c = kod == 200 ? http.getString() : String();
   http.end();
-  int i = c.indexOf("\"current\":");
-  if (i >= 0) i = c.indexOf("\"temperature_2m\":", i);
-  if (i < 0) { Serial.printf("[hava] alinamadi, kod %d\n", kod); return false; }
-  sicaklik = lroundf(c.substring(i + 17).toFloat());
+  int blok = c.indexOf("\"current\":{"), gunluk = c.indexOf("\"daily\":{");
+  // Bloktan sayı okur; sira 1 ise dizinin ikinci değeri (yarın)
+  auto sayi = [&](int b, const char* ad, int sira, float yoksa) {
+    int i = b < 0 ? -1 : c.indexOf(String("\"") + ad + "\":", b);
+    if (i < 0) return yoksa;
+    i += strlen(ad) + 3;
+    if (c[i] == '[') i++;
+    if (sira) i = c.indexOf(',', i) + 1;
+    return c.substring(i, i + 8).toFloat();
+  };
+  float derece = sayi(blok, "temperature_2m", 0, -100);
+  if (derece == -100) { Serial.printf("[hava] alinamadi, kod %d\n", kod); return false; }
+  sicaklik = lroundf(derece);
+  nem = sayi(blok, "relative_humidity_2m", 0, -1);
+  havaKod = sayi(blok, "weather_code", 0, -1);
+  gunduz = sayi(blok, "is_day", 0, 1) > 0;
+  yarinKod = sayi(gunluk, "weather_code", 1, -1);
+  yarinCok = lroundf(sayi(gunluk, "temperature_2m_max", 1, 0));
+  yarinAz = lroundf(sayi(gunluk, "temperature_2m_min", 1, 0));
   sicaklikZamani = millis();
-  Serial.printf("[hava] %d C\n", sicaklik);
+  Serial.printf("[hava] %d C, nem %d, kod %d; yarin %d/%d, kod %d\n", sicaklik, nem, havaKod, yarinCok, yarinAz, yarinKod);
   return true;
 }
 
@@ -155,6 +183,8 @@ bool saatYaz(char* s, size_t n) {
   snprintf(s, n, "%02d:%02d", z.tm_hour, z.tm_min);
   return true;
 }
+
+uint32_t dakikaNo() { return saatVar() ? time(nullptr) / 60 : millis() / 60000; }
 
 const char* adBul(int f) {
   for (const Istasyon& i : ADLAR) if (i.f == f) return i.ad;
@@ -212,8 +242,20 @@ void cetvel() {
   ekran.drawVLine(64, 48, 7);
 }
 
+const uint8_t KALP[] PROGMEM = {0x36, 0x7F, 0x7F, 0x7F, 0x3E, 0x1C, 0x08};
+const uint8_t ZIL[] PROGMEM = {0x08, 0x1C, 0x3E, 0x3E, 0x3E, 0x7F, 0x08};
+
+// Hava simgesi, sol alt köşe (x, y). boy 1: 8 piksel, 2: 16 piksel. kod: WMO hava kodu
+void havaSimge(int x, int y, int kod, bool gun, int boy) {
+  if (kod < 0) return;
+  bool kar = (kod >= 71 && kod <= 77) || kod == 85 || kod == 86;
+  char h = kod <= 1 ? (gun ? 69 : 66) : kod == 2 ? 65 : kod <= 48 || kar ? 64 : 67;
+  ekran.setFont(boy == 2 ? u8g2_font_open_iconic_weather_2x_t : u8g2_font_open_iconic_weather_1x_t);
+  ekran.drawGlyph(x, kar ? y - 2 * boy : y, h);
+  if (kar) for (int i = 0; i < 3; i++) ekran.drawBox(x + (1 + i * 5 / 2) * boy, y - boy - (i == 1 ? 0 : boy - 1), boy, boy);
+}
+
 void cizRadyo() {
-  static const uint8_t KALP[] PROGMEM = {0x36, 0x7F, 0x7F, 0x7F, 0x3E, 0x1C, 0x08};
   constexpr int SOL = 96;  // frekans ve ad bu genişliğe ortalanır
   char s[12];
   ekran.setFont(u8g2_font_5x7_tf);
@@ -221,15 +263,21 @@ void cizRadyo() {
   if (sira >= 0) {
     ekran.drawXBMP(0, 0, 7, 7, KALP);
     snprintf(s, sizeof s, "%d/%d", sira + 1, kayit.adet);
-    ekran.drawStr(10, 7, s);
+    ekran.drawStr(9, 7, s);
   }
-  if (saatYaz(s, sizeof s)) ekran.drawStr(40, 7, s);
+  if (saatYaz(s, sizeof s)) ekran.drawStr(38, 7, s);
   if (sicaklik != -100) {
     snprintf(s, sizeof s, "%d°C", sicaklik);
-    ekran.drawUTF8(94 - ekran.getUTF8Width(s), 7, s);
+    ekran.drawUTF8(79, 7, s);
+    havaSimge(68, 8, havaKod, gunduz, 1);
   }
-  const char* tur = !teaVar ? "YOK" : stereo ? "STEREO" : "MONO";
-  ekran.drawStr(128 - ekran.getStrWidth(tur), 7, tur);
+  if (kayit.alarmAcik) ekran.drawXBMP(105, 0, 7, 7, ZIL);
+  ekran.setFont(u8g2_font_5x7_tf);
+  if (!teaVar) ekran.drawStr(113, 7, "YOK");
+  else {  // iç içe iki halka: stereo, tek halka: mono
+    ekran.drawCircle(124, 3, 3);
+    if (stereo) ekran.drawCircle(119, 3, 3);
+  }
   snprintf(s, sizeof s, "%d.%d", frekans / 10, frekans % 10);
   ekran.setFont(u8g2_font_logisoso22_tn);
   int en = ekran.getStrWidth(s), x = max((SOL - en - 20) / 2, 0);
@@ -248,37 +296,140 @@ void cizRadyo() {
   cetvel();
 }
 
-void cizUyku() {  // büyük saat; yazı yer değiştirir, ekranda iz bırakmaz
-  char s[8], alt[40];
-  int adim = millis() / 10000;
-  int y = 28 + adim * 7 % 20, kay = adim * 5 % 13 - 6;
+// Ekran koruyucu ve alarm ekranı: tarih, saat + hava, radyo, yarın. Yazı dakikada bir kayar, ekranda iz bırakmaz
+void cizUyku() {
+  static const char* const AY[] = {"Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"};
+  static const char* const GUN[] = {"Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"};
+  char s[48];
+  int adim = dakikaNo() % 1000;
+  int kay = adim * 2 % 5 - 2, y = adim % 3;
+  auto orta = [&](int taban) {
+    ekran.drawUTF8(max((128 - (int)ekran.getUTF8Width(s)) / 2 + kay, 0), taban + y, s);
+  };
   const char* ad = adBul(frekans);
-  bool saat = saatYaz(s, sizeof s);
-  if (!saat) snprintf(s, sizeof s, "%d.%d", frekans / 10, frekans % 10);
-  ekran.setFont(u8g2_font_logisoso24_tn);
-  ekran.drawStr((128 - ekran.getStrWidth(s)) / 2 + kay, y, s);
-  int n = 0;
-  alt[0] = 0;
-  if (saat) n = snprintf(alt, sizeof alt, "%d.%d", frekans / 10, frekans % 10);
-  if (ad) n += snprintf(alt + n, sizeof alt - n, "%s%s", n ? " " : "", ad);
-  if (sicaklik != -100) snprintf(alt + n, sizeof alt - n, "%s%d°C", n ? "  " : "", sicaklik);
-  ekran.setFont(u8g2_font_helvB08_te);
-  ekran.drawUTF8(constrain((128 - ekran.getUTF8Width(alt)) / 2 + kay, 0, 127), y + 14, alt);
+  bool saat = saatVar(), hava = sicaklik != -100;
+  if (saat) {
+    time_t t = time(nullptr);
+    tm z;
+    localtime_r(&t, &z);
+    snprintf(s, sizeof s, "%d %s %s", z.tm_mday, AY[z.tm_mon], GUN[z.tm_wday]);
+    ekran.setFont(u8g2_font_helvR08_te);
+    orta(8);
+    if (kayit.alarmAcik) ekran.drawXBMP(119 + kay, 1 + y, 7, 7, ZIL);
+    snprintf(s, sizeof s, "%02d:%02d", z.tm_hour, z.tm_min);
+  } else {
+    snprintf(s, sizeof s, "%d.%d", frekans / 10, frekans % 10);
+  }
+  ekran.setFont(u8g2_font_logisoso20_tn);
+  if (hava) {  // saat solda, hava sağda
+    ekran.drawStr(8 + kay, 32 + y, s);
+    havaSimge(76 + kay, 30 + y, havaKod, gunduz, 2);
+    snprintf(s, sizeof s, "%d°C", sicaklik);
+    ekran.setFont(u8g2_font_helvB08_te);
+    ekran.drawUTF8(97 + kay, 21 + y, s);
+    if (nem >= 0) {
+      snprintf(s, sizeof s, "%%%d", nem);
+      ekran.setFont(u8g2_font_helvR08_te);
+      ekran.drawUTF8(97 + kay, 32 + y, s);
+    }
+  } else {
+    orta(32);
+  }
+  if (calan) strlcpy(s, "GÜNAYDIN!", sizeof s);
+  else if (sesKapali) snprintf(s, sizeof s, "ALARM %02d:%02d", kayit.alarmDk / 60, kayit.alarmDk % 60);
+  else if (saat) snprintf(s, sizeof s, "%d.%d %s", frekans / 10, frekans % 10, ad ? ad : "MHz");
+  else strlcpy(s, ad ? ad : "MHz", sizeof s);
+  ekran.setFont(u8g2_font_helvB10_te);
+  if (ekran.getUTF8Width(s) > 124) ekran.setFont(u8g2_font_helvB08_te);
+  orta(47);
+  if (hava && yarinKod >= 0) {  // "Çaycuma   Yarın [simge] 9/4°C"; sığmazsa yer adı düşer
+    char d[16];
+    snprintf(d, sizeof d, "%d/%d°C", yarinCok, yarinAz);
+    ekran.setFont(u8g2_font_helvR08_te);
+    int dEn = ekran.getUTF8Width(d);
+    const char* sol = "Çaycuma  Yarın";
+    int en = ekran.getUTF8Width(sol) + 13 + dEn;
+    if (en > 124) { sol = "Yarın"; en = ekran.getUTF8Width(sol) + 13 + dEn; }
+    int x = max((128 - en) / 2 + kay, 0);
+    ekran.drawUTF8(x, 59 + y, sol);
+    ekran.drawUTF8(x + en - dEn, 59 + y, d);
+    havaSimge(x + en - dEn - 10, 60 + y, yarinKod, true, 1);
+  } else if (hava) {
+    ekran.setFont(u8g2_font_helvR08_te);
+    strlcpy(s, "Çaycuma", sizeof s);
+    orta(59);
+  }
 }
 
-void cizAcilis() {
+void cizAlarmAyar() {
+  char s[8];
+  ekran.drawXBMP(12, 2, 7, 7, ZIL);
+  ekran.drawXBMP(109, 2, 7, 7, ZIL);
+  ekran.setFont(u8g2_font_helvB08_te);
+  ortala("ÇALAR SAAT", 10);
+  snprintf(s, sizeof s, "%02d:%02d", ayarDk / 60, ayarDk % 60);
+  ekran.setFont(u8g2_font_logisoso24_tn);
+  ekran.drawStr(4, 44, s);
+  ekran.setFont(u8g2_font_helvB08_te);
+  const char* d = ayarAcik ? "AÇIK" : "KAPALI";
+  if (ayarAcik) ekran.drawRBox(82, 23, 44, 16, 3);
+  else ekran.drawRFrame(82, 23, 44, 16, 3);
+  ekran.setDrawColor(ayarAcik ? 0 : 1);
+  ekran.drawUTF8(104 - ekran.getUTF8Width(d) / 2, 35, d);
+  ekran.setDrawColor(1);
+  ekran.drawHLine(0, 51, 128);
+  ekran.setFont(u8g2_font_5x7_tf);
+  ekran.drawUTF8(0, 63, "FAVORI:AÇ/KAPA");
+  ekran.drawPixel(27, 54);  // İ noktası, bu yazı tipinde yok
+  ekran.drawStr(73, 63, "EKLE:KAYDET");
+}
+
+constexpr uint32_t ACILIS_SURE = 4000;
+// Açılışın t. milisaniyesi: harfler Mors koduyla birlikte iner, sonra FM RADYO ve yayın dalgaları gelir
+void cizAcilis(uint32_t t) {
+  static const char AD[] = "TA2CAY";
+  static const char* const MORS[] = {"-", ".-", "..---", "-.-.", ".-", "-.--"};
+  constexpr uint32_t HARF = 350;
   ekran.clearBuffer();
-  ekran.drawRFrame(0, 0, 128, 64, 6);
   ekran.setFont(u8g2_font_logisoso22_tr);
-  ortala("TA2CAY", 34);
-  ekran.setFont(u8g2_font_helvB10_te);
-  ortala("FM RADYO", 54);
+  int x = (128 - ekran.getStrWidth(AD)) / 2, mx = 2;
+  for (int i = 0; i < 6 && t >= i * HARF; i++) {
+    int gecen = t - i * HARF;
+    char h[2] = {AD[i], 0}, on[8];
+    strlcpy(on, AD, i + 1);
+    int kalan = max(200 - gecen, 0);
+    ekran.drawStr(x + (i ? ekran.getStrWidth(on) : 0), 27 - 27 * kalan / 200 * kalan / 200, h);
+    int k = 0;
+    for (const char* m = MORS[i]; *m; m++, k++) {
+      int en = *m == '-' ? 6 : 2;
+      if (gecen >= k * 60) ekran.drawBox(mx, 32, en, 3);
+      mx += en + 2;
+    }
+    mx += 2;
+  }
+  constexpr uint32_t IKINCI = 6 * HARF + 150;
+  if (t >= IKINCI) {
+    int gecen = t - IKINCI, kalan = max(300 - gecen, 0);
+    ekran.setFont(u8g2_font_helvB10_te);
+    ortala("FM RADYO", 56 + 20 * kalan / 300);
+    for (int i = 0; i < 3; i++) {
+      if (gecen < 300 || (gecen - 300) / 150 % 5 <= i) continue;
+      int r = 4 + i * 4;
+      ekran.drawCircle(18, 51, r, U8G2_DRAW_UPPER_LEFT | U8G2_DRAW_LOWER_LEFT);
+      ekran.drawCircle(109, 51, r, U8G2_DRAW_UPPER_RIGHT | U8G2_DRAW_LOWER_RIGHT);
+    }
+  }
   ekran.sendBuffer();
+}
+void acilisOynat() {
+  uint32_t b = millis();
+  while (millis() - b < ACILIS_SURE) { cizAcilis(millis() - b); delay(5); }
 }
 
 void ciz() {
   ekran.clearBuffer();
-  if (uyuyor) cizUyku();
+  if (alarmEkrani) cizAlarmAyar();
+  else if (uyuyor || calan) cizUyku();
   else cizRadyo();
   if (bildirim[0]) {
     ekran.setDrawColor(0);
@@ -296,14 +447,56 @@ struct Dugme {
   bool basili = false;
   uint32_t degisim = 0;
   explicit Dugme(uint8_t u) : uc(u) {}
-  bool basildi() {  // her basışta bir kez true
+  void guncelle() {
     bool b = !digitalRead(uc);
-    if (b == basili || millis() - degisim < 40) return false;
+    if (b == basili || millis() - degisim < 40) return;
     basili = b;
     degisim = millis();
-    return b;
   }
 } sonrakiDugme(SONRAKI), ekleDugme(EKLE);
+
+// 0: yok, 1: D7, 2: D3, 3: ikisi birlikte. Tek basış, düğme bırakılınca sayılır
+uint8_t dugmeOku() {
+  static bool ikili = false;
+  bool e1 = sonrakiDugme.basili, e2 = ekleDugme.basili;
+  sonrakiDugme.guncelle();
+  ekleDugme.guncelle();
+  bool y1 = sonrakiDugme.basili, y2 = ekleDugme.basili;
+  if (ikili) {
+    if (!y1 && !y2) ikili = false;
+    return 0;
+  }
+  if (y1 && y2) { ikili = true; return 3; }
+  return e1 && !y1 ? 1 : e2 && !y2 ? 2 : 0;
+}
+
+void alarmEkraniAc() {
+  alarmEkrani = true;
+  ayarDk = kayit.alarmDk;
+  ayarAcik = true;
+}
+void alarmKaydet() {
+  alarmEkrani = false;
+  kayit.alarmDk = ayarDk;
+  kayit.alarmAcik = ayarAcik;
+  kayit.alarmF = frekans;
+  kaydet();
+  sesKapali = ayarAcik && saatVar();  // saat bilinmiyorsa alarm çalamaz, sesi kapatma
+  ayarla(frekans);
+  bildir(!ayarAcik ? "ALARM KAPALI" : sesKapali ? "İYİ GECELER" : "SAAT HENÜZ YOK");
+}
+// Alarm dakikası geldiyse bir kez true
+bool alarmGeldi() {
+  static uint32_t sonDk = 0;
+  if (!saatVar()) return false;
+  time_t t = time(nullptr);
+  uint32_t dk = t / 60;
+  if (dk == sonDk) return false;
+  sonDk = dk;
+  tm z;
+  localtime_r(&t, &z);
+  return kayit.alarmAcik && z.tm_hour * 60 + z.tm_min == kayit.alarmDk;
+}
 
 void favoriDegistir() {
   int sira = favSira(frekans);
@@ -330,55 +523,85 @@ void sonrakiFavori() {
   frekans = yeni;
 }
 
-bool kaymaIzni = false;  // pot sona çevrilince açılır, düğmeye basınca kapanır
+float potDeger = -1, potSon = -1;  // süzülmüş okuma; en son kabul edilen konum
+float potEnAz = 1023, potEnCok = 0, oynaAz = 1023, oynaCok = 0;  // 'p' raporu için
 
-// Potu okur, frekans değiştiyse true
-bool potIsle() {
-  static float onceki = -1, yer = 0, hiz = 0;
-  static uint32_t sonOkuma = 0, sonKayma = 0;
-  static bool kilitliydi = false;
-  int toplam = 0, enAz = 1023, enCok = 0;
-  for (int i = 0; i < 32; i++) {
-    int v = analogRead(A0);
-    toplam += v; enAz = min(enAz, v); enCok = max(enCok, v);
+void potOku() {
+  uint16_t v[48];
+  for (int i = 0; i < 48; i++) {  // sıralı ekle; uçtaki temas sıçramaları ortalamaya girmesin
+    uint16_t x = analogRead(A0);
+    int j = i;
+    for (; j > 0 && v[j - 1] > x; j--) v[j] = v[j - 1];
+    v[j] = x;
   }
-  if (enCok - enAz > 80) return false;  // temas sıçraması, sayma
-  float ham = toplam / 32.0f;
-  uint32_t simdi = millis();
-  if (onceki < 0 || fabsf(ham - onceki) > 300) {  // ilk okuma ya da kopup gelen tel
-    onceki = yer = ham;
-    sonOkuma = simdi;
-    return false;
-  }
-  hiz += (fabsf(ham - onceki) * 1000 / max(simdi - sonOkuma, (uint32_t)1) - hiz) * 0.5f;
-  onceki = ham;
-  sonOkuma = simdi;
+  int toplam = 0;
+  for (int i = 12; i < 36; i++) toplam += v[i];
+  float ham = toplam / 24.0f;
+  if (potDeger < 0 || fabsf(ham - potDeger) > 12) potDeger = ham;  // çevriliyor: hemen izle
+  else potDeger += (ham - potDeger) * 0.3f;                       // duruyor: titremeyi süz
+  if (potSon < 0) potSon = potDeger;
+  potEnAz = min(potEnAz, potDeger); potEnCok = max(potEnCok, potDeger);
+  oynaAz = min(oynaAz, potDeger); oynaCok = max(oynaCok, potDeger);
+}
 
-  // Adım dolmadan frekans oynamaz: titreme ve ufak dokunuşlar etkisiz
-  // Kilitlenince sayacı ortala: birikmiş küçük oynamalar frekansı atlatmasın
-  if (kilitli && !kilitliydi) yer = ham;
-  kilitliydi = kilitli;
-  float oran = kilitli ? 0 : constrain((hiz - YAVAS) / (HIZLI - YAVAS), 0.0f, 1.0f);
-  float adim = INCE + (KABA - INCE) * oran;
-  int kay = (int)((ham - yer) / adim);
-  if (kay) yer += kay * adim;
-  bool sonda = ham < 12 || ham > 1012;
-  if (!sonda) kaymaIzni = false;
-  else if (kay) kaymaIzni = true;
-  if (kaymaIzni && simdi - sonKayma > 200) {  // sona dayandı
-    kay += ham < 12 ? -1 : 1;
-    sonKayma = simdi;
-  }
-  int yeni = constrain(frekans + kay, EN_AZ, EN_COK);
-  if (yeni == frekans) return false;
-  frekans = yeni;
-  return true;
+// Pot gerçekten çevrildiyse konumunu 0..adet-1 olarak verir, yoksa -1
+int potKonum(int adet) {
+  float adim = (POT_UST - POT_ALT) / (adet - 1);
+  float esik = kilitli ? 7 : max(adim * 0.7f, 2.5f);  // dururken titreme frekansı oynatmasın
+  if (fabsf(potDeger - potSon) < esik) return -1;
+  potSon = potDeger;
+  return constrain((int)lroundf((potDeger - POT_ALT) / adim), 0, adet - 1);
+}
+
+// Pot bir istasyonun 0,1 yanında bırakıldıysa istasyonun kendisi
+int yakinIstasyon(int f) {
+  if (adBul(f) || favSira(f) >= 0) return f;
+  for (int k = -1; k <= 1; k += 2) if (adBul(f + k) || favSira(f + k) >= 0) return f + k;
+  return f;
 }
 
 void ekraniYaz() {  // seri porttan 'e' gelince ekran görüntüsünü yollar
   Serial.print("[ekran] ");
   for (int i = 0; i < 1024; i++) Serial.printf("%02x", ekran.getBufferPtr()[i]);
   Serial.println();
+}
+
+void otaYaz(const char* a, const char* b) {
+  Serial.printf("[ota] %s %s\n", a, b);
+  if (!ekranVar) return;
+  ekran.clearBuffer();
+  ekran.setFont(u8g2_font_helvB08_te);
+  ortala("KABLOSUZ YÜKLEME", 14);
+  ortala(a, 36);
+  ortala(b, 54);
+  ekran.sendBuffer();
+}
+// Yükleme bekler; 5 dakika içinde gelmezse radyo normal açılır
+void otaModu() {
+  ayarla(918, true);  // ses kapalı
+  otaYaz("Bağlanıyor...", "");
+  WiFi.forceSleepWake();
+  delay(1);
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  uint32_t b = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - b < 30000) delay(100);
+  if (WiFi.status() != WL_CONNECTED) {
+    otaYaz("Ağa bağlanamadı", "");
+    delay(3000);
+    ESP.restart();
+  }
+  ArduinoOTA.setHostname("fm-radyo");
+  ArduinoOTA.setPassword(OTA_PASS);
+  ArduinoOTA.onStart([] { otaYaz("Yükleniyor...", "Gücü kesme"); });
+  ArduinoOTA.onEnd([] { otaYaz("Tamam", "Yeniden başlıyor"); });
+  ArduinoOTA.onError([](ota_error_t) { otaYaz("Hata", "Tekrar denenebilir"); });
+  ArduinoOTA.begin();
+  otaYaz("Hazır", WiFi.localIP().toString().c_str());
+  b = millis();
+  while (millis() - b < 5 * 60000UL) { ArduinoOTA.handle(); delay(5); }
+  ESP.restart();
 }
 
 void setup() {
@@ -397,11 +620,8 @@ void setup() {
   ekranVar = varMi(OLED);
   Serial.printf("\n[acilis] OLED %s, TEA5767 %s\n", ekranVar ? "var" : "YOK", teaVar ? "var" : "YOK");
   ekran.setBusClock(200000);
-  if (ekranVar) {
-    ekran.begin();
-    cizAcilis();
-  }
-  uint32_t acilis = millis();
+  if (ekranVar) ekran.begin();
+  if (!digitalRead(SONRAKI)) otaModu();
   if (kayit.imza != IMZA || kayit.adet > FAV_COK || kayit.frekans < EN_AZ || kayit.frekans > EN_COK) {
     kayit = {};
     kayit.imza = IMZA;
@@ -409,16 +629,33 @@ void setup() {
     for (const Istasyon& i : ADLAR) kayit.fav[kayit.adet++] = i.f;
     kaydet();
   }
+  if (kayit.alarmImza != ALARM_IMZA || kayit.alarmDk >= 1440 || kayit.alarmF < EN_AZ || kayit.alarmF > EN_COK) {
+    kayit.alarmImza = ALARM_IMZA;
+    kayit.alarmDk = 7 * 60;
+    kayit.alarmF = kayit.frekans;
+    kayit.alarmAcik = 0;
+    kaydet();
+  }
   frekans = kayit.frekans;
+  ayarla(frekans, true);  // animasyonun paraziti duyulmasın
+  if (ekranVar) acilisOynat();
   ayarla(frekans);
-  while (millis() - acilis < 2000) delay(10);
 }
 
 void loop() {
-  static uint32_t sonCizim = 0, sonRapor = 0, sonBakis = 0, sonDegisim = 0, sonIslem = 0, sonOlcum = 0;
+  static uint32_t sonCizim = 0, sonRapor = 0, sonBakis = 0, sonDegisim = 0, sonOlcum = 0;
+  static uint32_t sonIslem = millis();
+
+  static uint32_t sonDakika = 0;
+  static bool sessizdi = false;
+  bool sessiz = millis() - sonIslem > SESSIZ_SURE;
+  bool dakikaBasi = dakikaNo() != sonDakika;
+  sonDakika = dakikaNo();
+  if (sessiz != sessizdi) Serial.printf("[hat] %s\n", sessiz ? "sessiz" : "canli");
+  sessizdi = sessiz;
 
   // Lehimsiz iğnede temas gidip gelebilir: ekran her göründüğünde yeniden başlat
-  if (millis() - sonBakis > 1000) {
+  if (sessiz ? dakikaBasi : millis() - sonBakis > 1000) {
     if (!teaVar) hatBul();
     bool var = varMi(OLED);
     if (var && !ekranVar) {
@@ -432,15 +669,81 @@ void loop() {
 
   agIsle();
 
-  int c = Serial.read();  // denemek için: 1 2 düğme, u uyku, e ekran görüntüsü
+  bool cizdir = false;
+  static uint32_t calanBasi = 0;
+  if (alarmGeldi()) {
+    Serial.println("[alarm] caliyor");
+    calan = true;
+    calanBasi = millis();
+    alarmEkrani = sesKapali = uyuyor = false;
+    frekans = kayit.alarmF;
+    ayarla(frekans);
+    ortSinyal = enYuksek = 0;
+    ekran.setContrast(255);
+    cizdir = true;
+  }
+  if (calan && millis() - calanBasi > 10 * 60000UL) calan = false;
+
+  // Denemek için: 1 2 3 düğme, u uyku, e ekran görüntüsü, k bir sonraki dakikaya alarm, w71 hava kodu
+  int c = Serial.read();
   int eski = frekans;
-  potIsle();
-  bool b1 = sonrakiDugme.basildi() || c == '1', b2 = ekleDugme.basildi() || c == '2';
-  if (b1 || b2) kaymaIzni = false;
-  if (b1) sonrakiFavori();
-  if (b2) favoriDegistir();
-  bool degisti = frekans != eski, cizdir = false;
-  if (degisti || b1 || b2) {
+  static bool potla = false;  // son değişiklik pottan geldi
+  bool ayarOynadi = false;
+  potOku();
+  uint8_t d = dugmeOku();
+  if (c >= '1' && c <= '3') d = c - '0';
+  if (calan) {
+    if (d) calan = false;
+    potSon = potDeger;
+  } else if (alarmEkrani) {
+    int k = potKonum(288);  // 24 saat, 5'er dakika
+    if (k >= 0) {
+      ayarDk = k * 5;
+      ayarOynadi = true;
+      kilitli = false;
+      sonDegisim = millis();
+    }
+    if (d == 1) ayarAcik = !ayarAcik;
+    else if (d) alarmKaydet();
+    else if (!ayarOynadi && millis() - sonIslem > 20000) { alarmEkrani = false; cizdir = true; }
+  } else if (sesKapali) {  // gece: pot kıpırtısı sesi açmasın
+    potSon = potDeger;
+    if (d == 3) alarmEkraniAc();
+    else if (d) {
+      sesKapali = false;
+      ayarla(frekans);
+      bildir("SES AÇIK");
+    }
+  } else {
+    int k = potKonum(EN_COK - EN_AZ + 1);
+    if (k >= 0) {
+      frekans = EN_AZ + k;
+      potla = true;
+    } else if (potla && !kilitli && millis() - sonDegisim > 500) {
+      potla = false;
+      frekans = yakinIstasyon(frekans);
+    }
+    if (d == 1) sonrakiFavori();
+    else if (d == 2) favoriDegistir();
+    else if (d == 3) alarmEkraniAc();
+  }
+  if (d) {  // düğmeden sonra pot, yeniden çevrilene kadar karışmasın
+    potSon = potDeger;
+    potla = false;
+    kilitli = true;
+  }
+  if (c == 'k' && saatVar()) {
+    time_t t = time(nullptr) + 60;
+    tm z;
+    localtime_r(&t, &z);
+    ayarDk = z.tm_hour * 60 + z.tm_min;
+    ayarAcik = true;
+    alarmKaydet();
+    cizdir = true;
+  }
+  if (c == 'w') { havaKod = yarinKod = Serial.parseInt(); cizdir = true; }
+  bool degisti = frekans != eski;
+  if (degisti || d || ayarOynadi) {
     if (uyuyor) {
       uyuyor = false;
       ekran.setContrast(255);
@@ -448,7 +751,7 @@ void loop() {
     sonIslem = millis();
     cizdir = true;
   }
-  if (!uyuyor && (millis() - sonIslem > UYKU_SURE || c == 'u')) {
+  if (!uyuyor && !calan && !alarmEkrani && (millis() - sonIslem > (sesKapali ? 5000 : UYKU_SURE) || c == 'u')) {
     uyuyor = true;
     ekran.setContrast(10);
     cizdir = true;
@@ -472,7 +775,7 @@ void loop() {
     kaydet();
   }
 
-  if (!uyuyor && millis() - sonOlcum > 300 && millis() - sonDegisim > 150) {
+  if (!sessiz && !uyuyor && millis() - sonOlcum > 300 && millis() - sonDegisim > 150) {
     int toplam = 0;  // 0-15'lik kaba ölçüyü ortalamayla incelt
     for (int i = 0; i < 8; i++) { durumOku(); toplam += sinyal; delay(2); }
     float o = toplam / 8.0f;
@@ -481,7 +784,7 @@ void loop() {
     sonOlcum = millis();
     cizdir = true;
   }
-  if (cizdir || millis() - sonCizim > 500) {
+  if (cizdir || dakikaBasi || (!sessiz && millis() - sonCizim > 500)) {
     bool vardi = teaVar;
     durumOku();
     if (teaVar && !vardi) ayarla(frekans);  // modül sonradan takıldıysa
@@ -489,7 +792,16 @@ void loop() {
     sonCizim = millis();
   }
 
+  if (c == 'p') {  // pot: şimdi, açılıştan beri uçlar, son 'p'den beri oynama
+    Serial.printf("[pot] simdi %d, uclar %d-%d, oynama %d.%d, %d.%d MHz\n", (int)potDeger, (int)potEnAz, (int)potEnCok,
+                  (int)(oynaCok - oynaAz), (int)((oynaCok - oynaAz) * 10) % 10, frekans / 10, frekans % 10);
+    oynaAz = oynaCok = potDeger;
+  }
   if (c == 'e') ekraniYaz();
+  if (c == 'a') {  // a1500: açılışın 1500. ms karesini yolla
+    cizAcilis(Serial.parseInt());
+    ekraniYaz();
+  }
   if (c == 's') {  // s934: favoriden sil
     int sira = favSira(Serial.parseInt());
     if (sira >= 0) {
@@ -504,7 +816,7 @@ void loop() {
     for (int i = 0; i < kayit.adet; i++) Serial.printf(" %u", kayit.fav[i]);
     Serial.println();
   }
-  if (millis() - sonRapor > 2000) {
+  if (!sessiz && millis() - sonRapor > 2000) {
     Serial.printf("[durum] %d.%d MHz%s, favori %d/%d, sinyal %u/15, %s, pot %d, TEA5767 %s, OLED %s\n", frekans / 10,
                   frekans % 10, kilitli ? " KILITLI" : "", favSira(frekans) + 1, kayit.adet, sinyal, stereo ? "stereo" : "mono",
                   analogRead(A0), teaVar ? "var" : "YOK", ekranVar ? "var" : "YOK");
