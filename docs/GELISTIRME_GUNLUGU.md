@@ -8,6 +8,10 @@ Seri port komutlarıyla cihazda denendi.
 
 - **Ses kapatma**: FAVORİ düğmesi 1 saniye basılı tutulunca ses kapanıyor, bir düğmeye basınca aynı istasyonda açılıyor.
 - **Son istasyon**: Ses kapatılırken istasyon hemen kaydediliyor; radyo da kurulu alarm da onunla açılıyor.
+- **Frekansın kendi kendine kayması giderildi**: Wi-Fi kapanınca pot okuması yaklaşık 20 birim (0.4 MHz) zıplıyor, kod bunu pot çevrildi sanıyordu. Kilit yeniden yazıldı; Wi-Fi kapanırken frekansın sabit kaldığı cihazda ölçüldü.
+- **Açılış** 4 saniyeden 6 saniyeye çıktı, Wi-Fi bu sırada başlıyor.
+- **I2C hattı** 4 yerine 2.5 saniye sonra susuyor.
+- Frekans değişince seri porta nedeni yazılıyor: `[frekans]`.
 
 ## 30.12.2026
 

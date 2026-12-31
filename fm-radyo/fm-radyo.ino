@@ -21,11 +21,14 @@ constexpr int EN_AZ = 875, EN_COK = 1080;  // 0,1 MHz birimiyle
 
 // Potun kullanılan aralığı (0-1023). Uçlarda pay var: sona gelmeden 87.5 ve 108'e ulaşılır
 constexpr float POT_ALT = 20, POT_UST = 1000;
-constexpr uint32_t KILIT_SURE = 800;       // bu kadar ms değişmezse kilit simgesi çıkar
+constexpr uint32_t KILIT_SURE = 2000;      // bu kadar ms değişmezse frekans kilitlenir
+// Kilidi ancak potu gerçekten çevirmek açar (18 birim = yaklaşık 0,4 MHz). Wi-Fi açıkken okuma kaydığı için eşik büyür
+constexpr float KILIT_ESIK = 18, KILIT_ESIK_AG = 45;
+constexpr uint32_t AG_GECIS = 1500;        // Wi-Fi açılıp kapanınca pot okuması ~22 birim zıplar, bu süre yok sayılır
 
 U8G2_SH1106_128X64_NONAME_F_HW_I2C ekran(U8G2_R0, U8X8_PIN_NONE);
 int frekans = 0;
-bool stereo = false, teaVar = false, ekranVar = false, kilitli = false;
+bool stereo = false, teaVar = false, ekranVar = false, kilitli = true;
 uint8_t sinyal = 0;  // 0-15
 
 struct Istasyon { uint16_t f; const char* ad; };
@@ -51,7 +54,7 @@ float ortSinyal = 0, enYuksek = 0;  // enYuksek: bu frekansa gelindiğinden beri
 constexpr uint32_t UYKU_SURE = 60000;  // dokunulmazsa ekran koruyucu
 bool uyuyor = false;
 // I2C trafiği FM sesine kesik kesik parazit yapabilir: dokunulmayınca hat susar, ekran dakikada bir yenilenir
-constexpr uint32_t SESSIZ_SURE = 4000;
+constexpr uint32_t SESSIZ_SURE = 2500;
 char bildirim[24] = "";
 uint32_t bildirimZamani = 0;
 
@@ -105,6 +108,7 @@ int havaKod = -1, yarinKod = -1, yarinCok = 0, yarinAz = 0;
 bool gunduz = true;
 uint32_t sicaklikZamani = 0;
 bool agAcik = false;
+uint32_t agGecis = 0;  // Wi-Fi'nin son açılma/kapanma anı
 
 bool saatVar() { return time(nullptr) > 1700000000; }
 
@@ -146,7 +150,7 @@ void agIsle() {
   uint32_t simdi = millis();
   if (sicaklik != -100 && simdi - sicaklikZamani > 3 * 3600000UL) sicaklik = -100;  // bayat bilgiyi gösterme
   if (!agAcik) {
-    if ((int32_t)(simdi - sonraki) < 0) return;
+    if ((int32_t)(simdi - sonraki) < 0 || !kilitli) return;  // pot çevrilirken açma
     WiFi.forceSleepWake();
     delay(1);
     WiFi.persistent(false);
@@ -154,6 +158,7 @@ void agIsle() {
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     configTime("<+03>-3", "pool.ntp.org", "time.google.com");
     agAcik = true;
+    agGecis = millis();
     havaTamam = false;
     basladi = simdi;
     return;
@@ -163,13 +168,14 @@ void agIsle() {
   if (!bagli) denendi = false;
   else if (!denendi) { denendi = true; havaTamam = havaAl(); }
   bool bitti = bagli && denendi && saatVar() && simdi - basladi > 6000;
-  if (bitti || simdi - basladi > 25000) {
+  if (kilitli && (bitti || simdi - basladi > 25000)) {
     Serial.printf("[ag] %s, saat %s, hava %s\n", bagli ? "baglandi" : "BAGLANAMADI", saatVar() ? "var" : "YOK", havaTamam ? "var" : "YOK");
     WiFi.disconnect();
     WiFi.mode(WIFI_OFF);
     WiFi.forceSleepBegin();
     delay(1);
     agAcik = false;
+    agGecis = millis();
     denendi = false;
     sonraki = millis() + (saatVar() && havaTamam ? AG_ARALIK : AG_TEKRAR);
   }
@@ -385,7 +391,7 @@ void cizAlarmAyar() {
   ekran.drawStr(73, 63, "EKLE:KAYDET");
 }
 
-constexpr uint32_t ACILIS_SURE = 4000;
+constexpr uint32_t ACILIS_SURE = 6000;  // ses bu sürede kapalı
 // Açılışın t. milisaniyesi: harfler Mors koduyla birlikte iner, sonra FM RADYO ve yayın dalgaları gelir
 void cizAcilis(uint32_t t) {
   static const char AD[] = "TA2CAY";
@@ -424,7 +430,11 @@ void cizAcilis(uint32_t t) {
 }
 void acilisOynat() {
   uint32_t b = millis();
-  while (millis() - b < ACILIS_SURE) { cizAcilis(millis() - b); delay(5); }
+  while (millis() - b < ACILIS_SURE) {
+    agIsle();  // Wi-Fi işi ses kapalıyken başlasın, paraziti duyulmasın
+    cizAcilis(millis() - b);
+    delay(5);
+  }
 }
 
 void ciz() {
@@ -558,8 +568,28 @@ void potOku() {
 // Pot gerçekten çevrildiyse konumunu 0..adet-1 olarak verir, yoksa -1
 int potKonum(int adet) {
   float adim = (POT_UST - POT_ALT) / (adet - 1);
-  float esik = kilitli ? 7 : max(adim * 0.7f, 2.5f);  // dururken titreme frekansı oynatmasın
-  if (fabsf(potDeger - potSon) < esik) return -1;
+  static uint32_t asim = 0;     // eşiğin aşıldığı an
+  static float onceki = 0;
+  float sicrama = fabsf(potDeger - onceki), fark = fabsf(potDeger - potSon);
+  onceki = potDeger;
+  // Wi-Fi geçişi ya da kablo teması (tek adımda büyük sıçrama): çevirme değil, yeni konumu başlangıç say
+  if (millis() - agGecis < AG_GECIS || (kilitli && sicrama > 150)) {
+    potSon = potDeger;
+    asim = 0;
+    return -1;
+  }
+  if (kilitli) {
+    if (fark < (agAcik ? KILIT_ESIK_AG : KILIT_ESIK)) {
+      asim = 0;
+      potSon += (potDeger - potSon) * 0.002f;  // ısınma gibi yavaş kaymalar birikmesin
+      return -1;
+    }
+    if (!asim) asim = millis();
+    if (millis() - asim < 120) return -1;  // anlık sıçrama kilidi açmasın
+    asim = 0;
+  } else if (fark < max(adim * 0.7f, 2.5f)) {
+    return -1;
+  }
   potSon = potDeger;
   return constrain((int)lroundf((potDeger - POT_ALT) / adim), 0, adet - 1);
 }
@@ -774,6 +804,7 @@ void loop() {
     cizdir = true;
   }
   if (degisti) {
+    Serial.printf("[frekans] %d -> %d, %s, pot %d\n", eski, frekans, d ? "dugme" : potla ? "pot" : "istasyona oturma", (int)potDeger);
     ayarla(frekans);
     ortSinyal = enYuksek = 0;
     kilitli = false;

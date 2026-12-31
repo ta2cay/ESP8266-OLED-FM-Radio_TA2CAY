@@ -26,8 +26,10 @@ Okunan 5 bayttan stereo bilgisi (3. baytın üst biti) ve sinyal seviyesi (4. ba
 
 1. 48 okuma sıralanır, ortadaki 24'ünün ortalaması alınır. Temas sıçramaları böylece dışarıda kalır.
 2. Değer 12 birimden çok değiştiyse pot çevriliyordur, hemen izlenir. Az değiştiyse yavaş süzülür.
-3. Son kabul edilen konumdan yeterince uzaklaşmadıkça frekans değişmez. Kilitliyken (0.8 saniye değişmeyince) bu eşik 7 birime çıkar.
+3. Son kabul edilen konumdan yeterince uzaklaşmadıkça frekans değişmez. 2 saniye değişmeyince kilitlenir (`KILIT_SURE`). Kilidi açmak için potun 120 ms boyunca 18 birimden (yaklaşık 0.4 MHz), Wi-Fi açıkken 45 birimden uzakta kalması gerekir.
 4. Pot durduktan 0.5 saniye sonra `yakinIstasyon()` 0.1 MHz yandaki bilinen istasyona ya da favoriye geçer.
+
+Wi-Fi açılıp kapanınca pot okuması, pota dokunulmasa da yaklaşık 20 birim zıplar. Bu yüzden her geçişten sonraki 1.5 saniye (`AG_GECIS`) pot yok sayılır ve yeni okuma başlangıç kabul edilir. Kilitliyken tek adımda 150 birimden büyük sıçrama da kablo teması sayılır. Wi-Fi, frekans kilitli değilken açılıp kapanmaz.
 
 Aynı `potKonum()` alarm ekranında 288 adımla (24 saat, 5'er dakika) kullanılır.
 
@@ -39,10 +41,10 @@ Değişimler arasında en az 40 ms aranır. Tek basış düğme bırakılınca s
 
 FM modülü, yakınındaki dijital trafikten etkilenebilir. Kod iki kaynağı susturur:
 
-- **Wi-Fi** (`agIsle()`): 30 dakikada bir açılır, saat ve hava alınınca kapanır; en çok 25 saniye açık kalır. Bilgi eksik kaldıysa 3 dakika sonra yeniden denenir.
-- **I2C** (`SESSIZ_SURE`): 4 saniye dokunulmazsa sürekli ekran çizimi ve sinyal okuma durur. Ekran dakikada bir, saat değişince yenilenir.
+- **Wi-Fi** (`agIsle()`): 30 dakikada bir açılır, saat ve hava alınınca kapanır; 25 saniyede sonuç alınamazsa vazgeçilir. Bilgi eksik kaldıysa 3 dakika sonra yeniden denenir.
+- **I2C** (`SESSIZ_SURE`): 2.5 saniye dokunulmazsa sürekli ekran çizimi ve sinyal okuma durur. Ekran dakikada bir, saat değişince yenilenir.
 
-Açılış animasyonu sırasında ses kapalıdır.
+Açılış animasyonu 6 saniye sürer, bu sırada ses kapalıdır. Wi-Fi de animasyonla birlikte başlatılır ki işinin çoğu sessizken bitsin.
 
 ## Saat ve hava
 

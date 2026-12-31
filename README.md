@@ -22,6 +22,7 @@ Potu çevirerek istasyon arayan, favorileri hatırlayan, saati ve hava durumunu 
 
 - **87.5–108 MHz**, 0.1 MHz adım. Potun konumu doğrudan frekanstır: en sol 87.5, en sağ 108
 - **İstasyona oturma**: pot bilinen bir istasyonun 0.1 MHz yanında bırakılırsa istasyona geçer
+- **Frekans kilidi**: pot bırakıldıktan 2–2.5 saniye sonra frekans kilitlenir, pot belirgin çevrilene kadar kaymaz
 - **20 favori**, kalıcı bellekte; son dinlenen istasyon da hatırlanır
 - **Sinyal göstergesi**, stereo/mono işareti ve kayan frekans cetveli
 - **Çalar saat**: kurulunca ses kapanır, saati gelince radyo açılır
@@ -101,6 +102,8 @@ arduino-cli upload  -b esp8266:esp8266:nodemcuv2 -p COM4 fm-radyo
 
 FAVORİ ile istasyon değişince, pot yeniden çevrilene kadar istasyon sabit kalır.
 
+Pot bırakıldıktan 2–2.5 saniye sonra frekans kilitlenir; o frekansta yayın olması gerekmez. Kilidi açmak için potu yaklaşık 0.4 MHz'lik kadar çevir, sonra ince ayar yapılabilir. Wi-Fi açıkken yaklaşık 1 MHz'lik çevirmek gerekir.
+
 ### Sesi kapatma
 
 FAVORİ düğmesini 1 saniye basılı tutunca "SES KAPALI" yazar ve istasyon hemen kaydedilir. İki düğmeden birine basınca ses aynı istasyonda açılır. Ses kapalıyken pot çalışmaz. Kartın gücü kesilip verilirse radyo sesli ve son istasyonda açılır.
@@ -122,7 +125,7 @@ Alarm kapatılana kadar her gün çalar. Saat internetten geldiği için kart a�
 | Kalp ve `3/10` | Favori, listedeki sırası |
 | Zil | Alarm açık |
 | İç içe iki halka / tek halka | Stereo / mono |
-| Asma kilit | Frekans sabitlendi, küçük pot titremeleri etkilemez |
+| Asma kilit | Frekans kilitli, pot belirgin çevrilene kadar değişmez |
 | `12.4/13.1` | Şimdiki sinyal / bu frekanstaki en yüksek sinyal (0–15) |
 | Cetvelde kalın çizgi | Favori istasyon |
 
