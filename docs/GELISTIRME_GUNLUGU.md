@@ -1,6 +1,13 @@
 # Geliştirme günlüğü
 
-İki sürümün kodu da git geçmişindedir.
+Sürümlerin kodu git geçmişindedir.
+
+## 31.12.2026
+
+Seri port komutlarıyla cihazda denendi.
+
+- **Ses kapatma**: FAVORİ düğmesi 1 saniye basılı tutulunca ses kapanıyor, bir düğmeye basınca aynı istasyonda açılıyor.
+- **Son istasyon**: Ses kapatılırken istasyon hemen kaydediliyor; radyo da kurulu alarm da onunla açılıyor.
 
 ## 30.12.2026
 

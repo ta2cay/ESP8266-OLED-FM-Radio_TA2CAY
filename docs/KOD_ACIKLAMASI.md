@@ -33,7 +33,7 @@ Aynı `potKonum()` alarm ekranında 288 adımla (24 saat, 5'er dakika) kullanıl
 
 ## Düğmeler: `dugmeOku()`
 
-Değişimler arasında en az 40 ms aranır. Tek basış düğme bırakılınca sayılır; böylece iki düğmeye birlikte basmak tek basışlarla karışmaz.
+Değişimler arasında en az 40 ms aranır. Tek basış düğme bırakılınca sayılır; böylece iki düğmeye birlikte basmak tek basışlarla karışmaz. D7 `UZUN_BASIS` (1 saniye) boyunca basılı kalırsa bırakılması beklenmeden uzun basış sayılır ve `sesKapat()` çalışır.
 
 ## Parazit azaltma
 
@@ -50,11 +50,11 @@ Saat NTP'den gelir. Hava, anahtar gerektirmeyen Open-Meteo servisinden alınır;
 
 ## Çalar saat
 
-`alarmGeldi()` her yeni dakikada bir kez bakar; saat alarmla aynıysa sesi açar ve alarmın kaydedildiği istasyona geçer. "GÜNAYDIN!" yazısı bir düğmeye basılana kadar, en çok 10 dakika kalır.
+`alarmGeldi()` her yeni dakikada bir kez bakar; saat alarmla aynıysa sesi açar ve alarm istasyonuna geçer. Bu, alarmın kaydedildiği ya da sesin son kez `sesKapat()` ile kapatıldığı istasyondur. "GÜNAYDIN!" yazısı bir düğmeye basılana kadar, en çok 10 dakika kalır.
 
 ## Kalıcı bellek: `Kayit`
 
-EEPROM'da son frekans, favoriler (küçükten büyüğe) ve alarm durur. İki imza değeri kaydın geçerli olup olmadığını gösterir; geçersizse varsayılanlar yazılır. Son frekans 5 saniye değişmeyince kaydedilir, böylece pot çevrilirken bellek yorulmaz.
+EEPROM'da son frekans, favoriler (küçükten büyüğe) ve alarm durur. İki imza değeri kaydın geçerli olup olmadığını gösterir; geçersizse varsayılanlar yazılır. Son frekans 5 saniye değişmeyince kaydedilir, böylece pot çevrilirken bellek yorulmaz. `sesKapat()` beklemeden kaydeder.
 
 ## Kablosuz yükleme: `otaModu()`
 

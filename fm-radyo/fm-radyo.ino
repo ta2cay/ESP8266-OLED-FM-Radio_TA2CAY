@@ -1,7 +1,7 @@
 // FM radyo: NodeMCU ESP8266 + TEA5767 + 1.3" OLED (SH1106) + potansiyometre
 // I2C: SDA D5, SCL D6 (bu kartta D1/D2 çalışmıyor; program uçları kendisi bulur). Pot orta ucu A0.
 // Potun konumu doğrudan frekanstır: en sol 87.5, en sağ 108. Düğmeyle istasyon değişince pot çevrilene kadar beklenir.
-// Düğme 1 (D7-G): sonraki favori
+// Düğme 1 (D7-G): sonraki favori. 1 saniye basılı tutunca ses kapanır, herhangi bir düğmeyle aynı istasyonda açılır
 // Düğme 2 (D3-G, karttaki FLASH ile aynı): istasyonu favoriye ekle/çıkar. Açılışta basılı tutma, kart açılmaz.
 // Kablosuz yükleme: FAVORİ (D7) basılıyken karta güç ver, ekranda IP çıkınca bırak.
 // İki düğme birlikte: çalar saat. Pot saati ayarlar, D7 açar/kapar, D3 kaydeder.
@@ -336,6 +336,7 @@ void cizUyku() {
     orta(32);
   }
   if (calan) strlcpy(s, "GÜNAYDIN!", sizeof s);
+  else if (sesKapali && !kayit.alarmAcik) strlcpy(s, "SES KAPALI", sizeof s);
   else if (sesKapali) snprintf(s, sizeof s, "ALARM %02d:%02d", kayit.alarmDk / 60, kayit.alarmDk % 60);
   else if (saat) snprintf(s, sizeof s, "%d.%d %s", frekans / 10, frekans % 10, ad ? ad : "MHz");
   else strlcpy(s, ad ? ad : "MHz", sizeof s);
@@ -455,18 +456,20 @@ struct Dugme {
   }
 } sonrakiDugme(SONRAKI), ekleDugme(EKLE);
 
-// 0: yok, 1: D7, 2: D3, 3: ikisi birlikte. Tek basış, düğme bırakılınca sayılır
+constexpr uint32_t UZUN_BASIS = 1000;
+// 0: yok, 1: D7, 2: D3, 3: ikisi birlikte, 4: D7 uzun. Kısa basış, düğme bırakılınca sayılır
 uint8_t dugmeOku() {
-  static bool ikili = false;
+  static bool bekle = false;  // işlendi, düğmeler bırakılana kadar yok say
   bool e1 = sonrakiDugme.basili, e2 = ekleDugme.basili;
   sonrakiDugme.guncelle();
   ekleDugme.guncelle();
   bool y1 = sonrakiDugme.basili, y2 = ekleDugme.basili;
-  if (ikili) {
-    if (!y1 && !y2) ikili = false;
+  if (bekle) {
+    if (!y1 && !y2) bekle = false;
     return 0;
   }
-  if (y1 && y2) { ikili = true; return 3; }
+  if (y1 && y2) { bekle = true; return 3; }
+  if (e1 && y1 && millis() - sonrakiDugme.degisim > UZUN_BASIS) { bekle = true; return 4; }
   return e1 && !y1 ? 1 : e2 && !y2 ? 2 : 0;
 }
 
@@ -484,6 +487,14 @@ void alarmKaydet() {
   sesKapali = ayarAcik && saatVar();  // saat bilinmiyorsa alarm çalamaz, sesi kapatma
   ayarla(frekans);
   bildir(!ayarAcik ? "ALARM KAPALI" : sesKapali ? "İYİ GECELER" : "SAAT HENÜZ YOK");
+}
+// Sesi kapatır; istasyon hemen kaydedilir, sabah radyo da alarm da onunla açılır
+void sesKapat() {
+  sesKapali = true;
+  kayit.frekans = kayit.alarmF = frekans;
+  kaydet();
+  ayarla(frekans);
+  bildir("SES KAPALI");
 }
 // Alarm dakikası geldiyse bir kez true
 bool alarmGeldi() {
@@ -684,16 +695,17 @@ void loop() {
   }
   if (calan && millis() - calanBasi > 10 * 60000UL) calan = false;
 
-  // Denemek için: 1 2 3 düğme, u uyku, e ekran görüntüsü, k bir sonraki dakikaya alarm, w71 hava kodu
+  // Denemek için: 1 2 3 düğme, 4 düğme 1 uzun, u uyku, e ekran görüntüsü, k bir sonraki dakikaya alarm, w71 hava kodu
   int c = Serial.read();
   int eski = frekans;
   static bool potla = false;  // son değişiklik pottan geldi
   bool ayarOynadi = false;
   potOku();
   uint8_t d = dugmeOku();
-  if (c >= '1' && c <= '3') d = c - '0';
+  if (c >= '1' && c <= '4') d = c - '0';
   if (calan) {
     if (d) calan = false;
+    if (d == 4) sesKapat();
     potSon = potDeger;
   } else if (alarmEkrani) {
     int k = potKonum(288);  // 24 saat, 5'er dakika
@@ -703,7 +715,7 @@ void loop() {
       kilitli = false;
       sonDegisim = millis();
     }
-    if (d == 1) ayarAcik = !ayarAcik;
+    if (d == 1 || d == 4) ayarAcik = !ayarAcik;
     else if (d) alarmKaydet();
     else if (!ayarOynadi && millis() - sonIslem > 20000) { alarmEkrani = false; cizdir = true; }
   } else if (sesKapali) {  // gece: pot kıpırtısı sesi açmasın
@@ -726,6 +738,7 @@ void loop() {
     if (d == 1) sonrakiFavori();
     else if (d == 2) favoriDegistir();
     else if (d == 3) alarmEkraniAc();
+    else if (d == 4) sesKapat();
   }
   if (d) {  // düğmeden sonra pot, yeniden çevrilene kadar karışmasın
     potSon = potDeger;

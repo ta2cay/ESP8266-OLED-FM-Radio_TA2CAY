@@ -25,6 +25,7 @@ Potu çevirerek istasyon arayan, favorileri hatırlayan, saati ve hava durumunu 
 - **20 favori**, kalıcı bellekte; son dinlenen istasyon da hatırlanır
 - **Sinyal göstergesi**, stereo/mono işareti ve kayan frekans cetveli
 - **Çalar saat**: kurulunca ses kapanır, saati gelince radyo açılır
+- **Tek tuşla ses kapatma**: FAVORİ düğmesi 1 saniye basılı tutulur; radyo sonra aynı istasyonda açılır
 - **Saat ve hava durumu**: sıcaklık, nem, hava simgesi ve yarının tahmini
 - **Ekran koruyucu**: 1 dakika dokunulmazsa tarih, saat ve hava; yazı ekranda iz bırakmasın diye yer değiştirir
 - **Parazit azaltma**: Wi-Fi yalnız kısa süre açılır, dokunulmayınca I2C hattı susar
@@ -94,14 +95,19 @@ arduino-cli upload  -b esp8266:esp8266:nodemcuv2 -p COM4 fm-radyo
 |---|---|
 | Potu çevir | Frekans değişir |
 | FAVORİ (D7) | Sonraki favoriye geçer, sondan başa döner |
+| FAVORİ'yi 1 saniye basılı tut | Sesi kapatır |
 | EKLE (D3) | İstasyonu favoriye ekler ya da çıkarır |
 | İkisi birlikte | Çalar saat ayarını açar |
 
 FAVORİ ile istasyon değişince, pot yeniden çevrilene kadar istasyon sabit kalır.
 
+### Sesi kapatma
+
+FAVORİ düğmesini 1 saniye basılı tutunca "SES KAPALI" yazar ve istasyon hemen kaydedilir. İki düğmeden birine basınca ses aynı istasyonda açılır. Ses kapalıyken pot çalışmaz. Kartın gücü kesilip verilirse radyo sesli ve son istasyonda açılır.
+
 ### Çalar saat
 
-1. İstediğin istasyondayken iki düğmeye birlikte bas. Alarm o istasyonla çalar.
+1. İstediğin istasyondayken iki düğmeye birlikte bas. Alarm o istasyonla çalar; sonradan ses FAVORİ ile kapatılırsa o anda dinlenen istasyon geçerli olur.
 2. Potla saati seç (5'er dakika).
 3. D7 alarmı açıp kapatır, D3 kaydeder. 20 saniye dokunulmazsa kaydetmeden çıkar.
 4. Alarm açık kaydedilince ses kapanır. Sesi erken açmak için bir düğmeye bas.
@@ -137,6 +143,7 @@ Hepsi `fm-radyo/fm-radyo.ino` içinde.
 | Komut | Ne yapar |
 |---|---|
 | `1` `2` `3` | FAVORİ, EKLE, ikisi birlikte |
+| `4` | FAVORİ'ye uzun basış (ses kapatma) |
 | `u` | Ekran koruyucuyu aç |
 | `k` | Alarmı bir sonraki dakikaya kur ve kaydet |
 | `p` | Potun değeri, uçları ve titremesi |
